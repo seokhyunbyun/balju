@@ -2,12 +2,6 @@
 # style-preserving writes, optional brand filters, and clearer logs.
 
 from pathlib import Path
-
-code = r"""
-#!/usr/bin/env python3
-# -*- coding: utf-8 -*-
-"""
-code += r'''
 import argparse
 import re
 from copy import copy
@@ -141,7 +135,7 @@ def build_rows(df_brand: pd.DataFrame, mapping: Dict[str, callable], target_head
 # --------------------------
 BRAND_TEMPLATES = {
     "그래이불": {
-        "template_file": "251022 디앤제이커머스_그래이불 발주서.xlsx",
+        "template_file": "balju_greybul.xlsx",
         "sheet": None,  # or a specific sheet name
         "target_headers": ["순번","주문일자","상품명","색상","수량\n(ea)","주문자명","수취인명","전화번호","휴대폰번호","우편번호","수취인주소","배송메세지","송장번호"],
         "mapping": {
@@ -162,7 +156,7 @@ BRAND_TEMPLATES = {
         "outfile_prefix": "그래이불_발주서",
     },
     "에이에스지": {
-        "template_file": "251022_에이에스지발주서_디앤제이커머스.xlsx",
+        "template_file": "balju_asg.xlsx",
         "sheet": None,
         "target_headers": ["판매처명","상품명(상품코드+상품명)","옵션명","수량","수신인명","주소","우편번호","휴대폰번호","주문자전화번호","배송메세지","송장번호"],
         "mapping": {
