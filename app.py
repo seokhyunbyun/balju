@@ -9,25 +9,30 @@ from pathlib import Path
 from datetime import datetime
 from datetime import datetime as dt_parser
 import tempfile
-import os
 from copy import copy
 from openpyxl import load_workbook
 from openpyxl.utils.dataframe import dataframe_to_rows
 
-# 기존 make_balju.py의 핵심 로직을 import
-from make_balju import (
-    BRAND_TEMPLATES, 
-    process_brand, 
-    log,
-    normalize_phone,
-    extract_color,
-    norm_header_text,
-    find_header_row,
-    copy_cell_style,
-    clear_old_rows,
-    write_rows_preserving_style,
-    build_rows
-)
+# 동의어 매핑 딕셔너리
+SYNONYM_MAPPING = {
+    '주문자': ['보내는 사람', '주문자명', '발신인'],
+    '수취인': ['받는 사람', '수신인', '받는분'],
+    '주소': ['수취인주소', '배송주소', '받는주소'],
+    '전화번호': ['연락처', '폰번호', '휴대폰', '전화번호1'],
+    '휴대폰번호': ['전화번호2'],
+    '주문일자': ['주문일', '발주일', '날짜'],
+    '상품명': ['제품명', '상품이름'],
+    '수량': ['개수', '갯수'],
+    '배송메세지': ['특기사항', '요청사항', '메시지'],
+    '우편번호': ['우편', '우편넘버'],
+    '택배사': ['배송업체', '물류업체'],
+    '운송장번호': ['송장번호', '추적번호']
+}
+
+HEADER_KEYWORDS = ['주문일', '발주일', '받는사람', '수취인', '전화번호', '주소', '수량', '상품명', '특기사항', '택배사', '운송장번호']
+
+def log(msg: str):
+    print(f"[make_posheets] {msg}")
 
 def detect_date_format(template_path: str, date_column: str = "주문일자") -> str:
     """
@@ -103,7 +108,7 @@ def process_template_with_structure(template_path: str, df_brand: pd.DataFrame, 
             if cell_value:
                 template_headers[col] = cell_value
         
-        # 데이터 프레임 컬럼 매핑 (키워드 매칭)
+        # 데이터 프레임 컬럼 매핑 (키워드 매칭 + 동의어)
         column_mapping = {}  # {df_column: template_col}
         for df_col in df_brand.columns:
             # 가장 유사한 템플릿 컬럼 찾기
@@ -112,21 +117,47 @@ def process_template_with_structure(template_path: str, df_brand: pd.DataFrame, 
             
             for template_col, template_header in template_headers.items():
                 score = 0
-                # 정확히 일치
-                if df_col == template_header:
+                
+                # 1. 정확히 일치
+                if df_col.strip() == template_header.strip():
                     score = 100
-                # 키워드 포함
-                elif any(keyword in df_col for keyword in header_keywords if keyword in template_header):
-                    score = 50
-                # 부분 일치
-                elif any(word in template_header for word in df_col.split() if len(word) > 2):
-                    score = 30
+                # 2. 동의어 매칭
+                elif df_col in SYNONYM_MAPPING:
+                    if any(syn in template_header for syn in SYNONYM_MAPPING[df_col]):
+                        score = 90
+                else:
+                    # 역방향 매핑 확인
+                    for key, synonyms in SYNONYM_MAPPING.items():
+                        if df_col in synonyms and any(syn in template_header for syn in synonyms):
+                            score = 90
+                            break
+                # 3. 키워드 포함
+                if score == 0:
+                    if any(keyword in df_col for keyword in HEADER_KEYWORDS if keyword in template_header):
+                        score = 50
+                    elif any(keyword in template_header for keyword in HEADER_KEYWORDS if keyword in df_col):
+                        score = 50
+                # 4. 부분 일치
+                if score == 0:
+                    if any(word in template_header for word in df_col.split() if len(word) > 1):
+                        score = 30
+                    elif any(word in df_col for word in template_header.split() if len(word) > 1):
+                        score = 30
+                # 5. 정규화 후 일치
+                if score == 0:
+                    df_col_normalized = df_col.lower().replace(' ', '').replace('\n', '')
+                    template_normalized = template_header.lower().replace(' ', '').replace('\n', '')
+                    if df_col_normalized == template_normalized:
+                        score = 85
+                    elif df_col_normalized in template_normalized or template_normalized in df_col_normalized:
+                        score = 40
                 
                 if score > best_score:
                     best_score = score
                     best_match = template_col
             
-            if best_match:
+            # 점수가 30 이상인 경우만 매핑
+            if best_match and best_score >= 30:
                 column_mapping[df_col] = best_match
         
         # 데이터 시작 행은 헤더 다음 행
@@ -402,22 +433,13 @@ def main():
                     available_brands = sorted(df_preview["브랜드"].unique())
                     
                     for brand in available_brands:
-                        # 기존 BRAND_TEMPLATES에 있는 브랜드인지 확인
-                        if brand in BRAND_TEMPLATES:
-                            config = BRAND_TEMPLATES[brand]
-                            template_file = st.file_uploader(
-                                f"{brand} 템플릿 (선택사항)",
-                                type=['xlsx'],
-                                key=f"template_{brand}",
-                                help=f"템플릿 파일 (파일명 상관없음) - 없으면 입력파일과 동일한 양식으로 생성"
-                            )
-                        else:
-                            template_file = st.file_uploader(
-                                f"{brand} 템플릿 (선택사항)",
-                                type=['xlsx'],
-                                key=f"template_{brand}",
-                                help="템플릿 파일 (파일명 상관없음) - 없으면 입력파일과 동일한 양식으로 생성"
-                            )
+                        # 모든 브랜드에 대해 동일하게 템플릿 업로드 옵션 제공
+                        template_file = st.file_uploader(
+                            f"{brand} 템플릿 (선택사항)",
+                            type=['xlsx'],
+                            key=f"template_{brand}",
+                            help="템플릿 파일 (파일명 상관없음) - 없으면 입력파일과 동일한 양식으로 생성"
+                        )
                         
                         if template_file:
                             template_files[brand] = template_file
@@ -495,13 +517,8 @@ def main():
                         # 템플릿 파일들 저장
                         for brand, template_file in template_files.items():
                             if brand in selected_brands:
-                                # 브랜드명을 사용해 파일명 생성
-                                if brand in BRAND_TEMPLATES:
-                                    template_filename = BRAND_TEMPLATES[brand]["template_file"]
-                                else:
-                                    # 새로운 브랜드의 경우 파일명에서 추출
-                                    template_filename = f"{brand}_템플릿.xlsx"
-                                
+                                # 모든 브랜드를 동일하게 처리
+                                template_filename = f"{brand}_템플릿.xlsx"
                                 template_path = templates_dir / template_filename
                                 with open(template_path, "wb") as f:
                                     f.write(template_file.getbuffer())
@@ -524,11 +541,8 @@ def main():
                                 continue
                             
                             # 템플릿이 있는 경우와 없는 경우 분기 처리
-                            if brand in template_files and brand in BRAND_TEMPLATES:
-                                # 기존 정의된 브랜드 템플릿 방식
-                                n, path = process_brand(df_brand, brand, BRAND_TEMPLATES[brand], templates_dir, out_dir)
-                            elif brand in template_files:
-                                # 새로운 브랜드지만 템플릿이 있는 경우 - 템플릿 파일 사용
+                            if brand in template_files:
+                                # 템플릿이 있는 경우 - 템플릿 파일 사용
                                 template_filename = f"{brand}_템플릿.xlsx"
                                 template_path = templates_dir / template_filename
                                 
